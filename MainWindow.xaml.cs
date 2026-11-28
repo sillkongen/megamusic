@@ -197,7 +197,10 @@ public partial class MainWindow : Window
 
     private void Seek_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_dragging && !_updating) PosText.Text = Format(TimeSpan.FromSeconds(e.NewValue));
+        if (_updating) return;
+        PosText.Text = Format(TimeSpan.FromSeconds(e.NewValue));
+        if (!_dragging)
+            _player.Position = TimeSpan.FromSeconds(e.NewValue);
     }
 
     private static string Format(TimeSpan t) =>
