@@ -33,6 +33,10 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
+        </Style>
         <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Background" Value="#1DB954"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -96,8 +100,9 @@
             </Grid.RowDefinitions>
             <Button x:Name="ClearButton" Content="Clear queue (Ctrl+Del)" HorizontalAlignment="Right"
                     Padding="8,2" Margin="0,0,0,4" Click="Clear_Click"/>
-            <ListBox x:Name="TrackList" Grid.Row="1" Background="{DynamicResource SurfaceBg}"
-                     Foreground="{DynamicResource FgPrimary}" BorderBrush="{DynamicResource BorderBr}"
+            <ListBox x:Name="TrackList" Grid.Row="1" Margin="-17,0,-17,-17"
+                     Background="{DynamicResource SurfaceBg}" BorderBrush="{DynamicResource BorderBr}"
+                     Foreground="{DynamicResource FgPrimary}"
                      SelectionMode="Extended" MouseDoubleClick="TrackList_DoubleClick" DisplayMemberPath="Display"/>
         </Grid>
     </Grid>
