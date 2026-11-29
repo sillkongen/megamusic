@@ -4,6 +4,9 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using NAudio.Vorbis;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace MegaMusic;
 
@@ -19,7 +22,15 @@ public partial class MainWindow : Window
     private static readonly string[] Extensions =
         { ".mp3", ".wav", ".wma", ".m4a", ".aac", ".flac", ".mp4", ".ogg" };
 
+    // Primary player for all formats except OGG
     private readonly MediaPlayer _player = new() { Volume = 0.8 };
+
+    // NAudio stack, used only when playing OGG
+    private WaveOut? _oggOut;
+    private VorbisWaveReader? _oggReader;
+    private VolumeSampleProvider? _oggVol;
+    private bool _isOgg;
+
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly ObservableCollection<Track> _tracks = new();
     private Track? _current;
@@ -31,6 +42,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         TrackList.ItemsSource = _tracks;
+
         _player.MediaOpened += (_, _) =>
         {
             var total = _player.NaturalDuration.HasTimeSpan ? _player.NaturalDuration.TimeSpan : TimeSpan.Zero;
@@ -50,15 +62,29 @@ public partial class MainWindow : Window
             TitleText.Text = "Can't play this file";
             ArtistText.Text = e.ErrorException?.Message ?? "";
         };
+
         _timer.Tick += (_, _) =>
         {
             if (_dragging) return;
+            var pos = _isOgg ? (_oggReader?.CurrentTime ?? TimeSpan.Zero) : _player.Position;
             _updating = true;
-            SeekSlider.Value = Math.Min(_player.Position.TotalSeconds, SeekSlider.Maximum);
+            SeekSlider.Value = Math.Min(pos.TotalSeconds, SeekSlider.Maximum);
             _updating = false;
-            PosText.Text = Format(_player.Position);
+            PosText.Text = Format(pos);
         };
         _timer.Start();
+
+        Closing += (_, _) => StopOgg();
+    }
+
+    private void StopOgg()
+    {
+        _oggOut?.Stop();
+        _oggOut?.Dispose();
+        _oggOut = null;
+        _oggReader?.Dispose();
+        _oggReader = null;
+        _oggVol = null;
     }
 
     private void Window_Drop(object sender, DragEventArgs e)
@@ -71,21 +97,72 @@ public partial class MainWindow : Window
             _tracks.Add(track);
             added.Add(track);
         }
-        // Start playing the first dropped track unless something is already playing.
         if (added.Count > 0 && !_playing) Play(added[0]);
     }
 
     private void Play(Track track)
     {
+        bool wasOgg = _isOgg;
+        _isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
+
+        SetPlaying(false);
+        if (wasOgg) StopOgg(); else _player.Stop();
+
         _current = track;
         TrackList.SelectedItem = track;
-        _player.Open(new Uri(track.Path));
         SeekSlider.IsEnabled = false;
         SeekSlider.Value = 0;
         PlayButton.IsEnabled = true;
         ShowInfo(track);
-        _player.Play();
-        SetPlaying(true);
+
+        if (_isOgg)
+        {
+            try
+            {
+                _oggReader = new VorbisWaveReader(track.Path);
+                _oggVol = new VolumeSampleProvider(_oggReader.ToSampleProvider()) { Volume = (float)_player.Volume };
+                _oggOut = new WaveOut();
+                _oggOut.PlaybackStopped += OggPlaybackStopped;
+                _oggOut.Init(_oggVol);
+
+                SeekSlider.Maximum = Math.Max(_oggReader.TotalTime.TotalSeconds, 1);
+                SeekSlider.IsEnabled = true;
+                DurText.Text = Format(_oggReader.TotalTime);
+
+                _oggOut.Play();
+                SetPlaying(true);
+            }
+            catch (Exception ex)
+            {
+                SetPlaying(false);
+                TitleText.Text = "Can't play this file";
+                ArtistText.Text = ex.Message;
+            }
+        }
+        else
+        {
+            _player.Open(new Uri(track.Path));
+            _player.Play();
+            SetPlaying(true);
+        }
+    }
+
+    private void OggPlaybackStopped(object? sender, StoppedEventArgs args)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isOgg || !_playing) return;
+            if (args.Exception != null)
+            {
+                SetPlaying(false);
+                TitleText.Text = "Can't play this file";
+                ArtistText.Text = args.Exception.Message;
+                return;
+            }
+            var next = NextTrack(1);
+            if (next != null) Play(next);
+            else { StopOgg(); SetPlaying(false); }
+        });
     }
 
     private Track? NextTrack(int step)
@@ -115,8 +192,16 @@ public partial class MainWindow : Window
     private void TogglePlay()
     {
         if (_current == null) return;
-        if (_playing) _player.Pause(); else _player.Play();
-        SetPlaying(!_playing);
+        if (_playing)
+        {
+            SetPlaying(false);
+            if (_isOgg) _oggOut?.Pause(); else _player.Pause();
+        }
+        else
+        {
+            if (_isOgg) _oggOut?.Play(); else _player.Play();
+            SetPlaying(true);
+        }
     }
 
     private void Next_Click(object sender, RoutedEventArgs e)
@@ -127,10 +212,18 @@ public partial class MainWindow : Window
 
     private void Prev_Click(object sender, RoutedEventArgs e)
     {
-        // Restart the current track if already a few seconds in, like most players.
-        if (_player.Position.TotalSeconds > 3 && _current != null) { _player.Position = TimeSpan.Zero; return; }
-        var prev = NextTrack(-1);
-        if (prev != null) Play(prev);
+        bool restarted = false;
+        if (_isOgg && _oggReader != null && _oggReader.CurrentTime.TotalSeconds > 3)
+        {
+            _oggReader.CurrentTime = TimeSpan.Zero;
+            restarted = true;
+        }
+        else if (!_isOgg && _player.Position.TotalSeconds > 3 && _current != null)
+        {
+            _player.Position = TimeSpan.Zero;
+            restarted = true;
+        }
+        if (!restarted) { var prev = NextTrack(-1); if (prev != null) Play(prev); }
     }
 
     private void TrackList_DoubleClick(object sender, MouseButtonEventArgs e)
@@ -161,8 +254,9 @@ public partial class MainWindow : Window
     {
         if (t == _current)
         {
-            _player.Stop();
             SetPlaying(false);
+            if (_isOgg) StopOgg(); else _player.Stop();
+            _isOgg = false;
             _current = null;
             PlayButton.IsEnabled = false;
             SeekSlider.IsEnabled = false;
@@ -184,6 +278,7 @@ public partial class MainWindow : Window
     private void Volume_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         _player.Volume = e.NewValue;
+        if (_oggVol != null) _oggVol.Volume = (float)e.NewValue;
         if (VolumeText != null) VolumeText.Text = $"{Math.Round(e.NewValue * 100)}%";
     }
 
@@ -192,7 +287,9 @@ public partial class MainWindow : Window
     private void Seek_Up(object sender, MouseButtonEventArgs e)
     {
         _dragging = false;
-        _player.Position = TimeSpan.FromSeconds(SeekSlider.Value);
+        var pos = TimeSpan.FromSeconds(SeekSlider.Value);
+        if (_isOgg) { if (_oggReader != null) _oggReader.CurrentTime = pos; }
+        else _player.Position = pos;
     }
 
     private void Seek_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -200,7 +297,11 @@ public partial class MainWindow : Window
         if (_updating) return;
         PosText.Text = Format(TimeSpan.FromSeconds(e.NewValue));
         if (!_dragging)
-            _player.Position = TimeSpan.FromSeconds(e.NewValue);
+        {
+            var pos = TimeSpan.FromSeconds(e.NewValue);
+            if (_isOgg) { if (_oggReader != null) _oggReader.CurrentTime = pos; }
+            else _player.Position = pos;
+        }
     }
 
     private static string Format(TimeSpan t) =>
@@ -225,7 +326,7 @@ public record TrackInfo(string Title, string Artist, string Album, string Year, 
                 string header = folder.GetDetailsOf(null, i);
                 if (string.IsNullOrEmpty(header) || map.ContainsKey(header)) continue;
                 string value = folder.GetDetailsOf(item, i);
-                if (!string.IsNullOrWhiteSpace(value)) map[header] = value.Trim('\u200E', '\u200F', ' ');
+                if (!string.IsNullOrWhiteSpace(value)) map[header] = value.Trim('‎', '‏', ' ');
             }
 
             string Get(params string[] keys) =>
