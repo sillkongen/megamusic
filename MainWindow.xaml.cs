@@ -1,9 +1,12 @@
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using NAudio.Vorbis;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -38,8 +41,74 @@ public partial class MainWindow : Window
     private bool _dragging;
     private bool _updating;
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    private static bool IsDarkMode()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return (int)(key?.GetValue("AppsUseLightTheme") ?? 1) == 0;
+        }
+        catch { return false; }
+    }
+
+    private static void ApplyContentTheme(bool dark)
+    {
+        var r = Application.Current.Resources;
+        if (dark)
+        {
+            r["AppBg"]       = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
+            r["SurfaceBg"]   = new SolidColorBrush(Color.FromRgb(0x26, 0x26, 0x26));
+            r["BtnBg"]       = new SolidColorBrush(Color.FromRgb(0x3A, 0x3A, 0x3A));
+            r["BtnHover"]    = new SolidColorBrush(Color.FromRgb(0x4A, 0x4A, 0x4A));
+            r["BtnPress"]    = new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x2A));
+            r["BorderBr"]    = new SolidColorBrush(Color.FromRgb(0x33, 0x33, 0x33));
+            r["FgPrimary"]   = new SolidColorBrush(Colors.White);
+            r["FgSecondary"] = new SolidColorBrush(Color.FromRgb(0xBB, 0xBB, 0xBB));
+            r["FgTertiary"]  = new SolidColorBrush(Color.FromRgb(0x88, 0x88, 0x88));
+            r["FgMuted"]     = new SolidColorBrush(Color.FromRgb(0x66, 0x66, 0x66));
+        }
+        else
+        {
+            r["AppBg"]       = new SolidColorBrush(Color.FromRgb(0xF0, 0xF0, 0xF0));
+            r["SurfaceBg"]   = new SolidColorBrush(Colors.White);
+            r["BtnBg"]       = new SolidColorBrush(Color.FromRgb(0xE5, 0xE5, 0xE5));
+            r["BtnHover"]    = new SolidColorBrush(Color.FromRgb(0xD4, 0xD4, 0xD4));
+            r["BtnPress"]    = new SolidColorBrush(Color.FromRgb(0xBD, 0xBD, 0xBD));
+            r["BorderBr"]    = new SolidColorBrush(Color.FromRgb(0xDE, 0xDE, 0xDE));
+            r["FgPrimary"]   = new SolidColorBrush(Color.FromRgb(0x1A, 0x1A, 0x1A));
+            r["FgSecondary"] = new SolidColorBrush(Color.FromRgb(0x5A, 0x5A, 0x5A));
+            r["FgTertiary"]  = new SolidColorBrush(Color.FromRgb(0x78, 0x78, 0x78));
+            r["FgMuted"]     = new SolidColorBrush(Color.FromRgb(0x9A, 0x9A, 0x9A));
+        }
+    }
+
+    private void ApplyTitleBar(bool dark)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        int v = dark ? 1 : 0;
+        if (DwmSetWindowAttribute(hwnd, 20, ref v, 4) != 0) // Windows 11
+            DwmSetWindowAttribute(hwnd, 19, ref v, 4);      // Windows 10 fallback
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(WndProc);
+        ApplyTitleBar(IsDarkMode());
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == 0x001A) { bool d = IsDarkMode(); ApplyContentTheme(d); ApplyTitleBar(d); }
+        return IntPtr.Zero;
+    }
+
     public MainWindow()
     {
+        ApplyContentTheme(IsDarkMode()); // before InitializeComponent to avoid flash
         InitializeComponent();
         TrackList.ItemsSource = _tracks;
 

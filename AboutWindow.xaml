@@ -1,0 +1,31 @@
+<Window x:Class="MegaMusic.AboutWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="About MegaMusic" Width="480" Height="340"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBg}"
+        Icon="/files/MegaMusic.ico">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Image Grid.Row="0" Source="/files/Megamusic-03.png" Stretch="Uniform" Margin="0,0,0,20"/>
+
+        <TextBlock Grid.Row="1" Text="Version 0.1.3" FontSize="13"
+                   Foreground="{DynamicResource FgSecondary}" HorizontalAlignment="Center"/>
+        <TextBlock Grid.Row="2" Text="© 2026 Oskar Agustsson" FontSize="12"
+                   Foreground="{DynamicResource FgTertiary}" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+        <TextBlock Grid.Row="3" FontSize="11" Foreground="{DynamicResource FgMuted}"
+                   HorizontalAlignment="Center" Margin="0,4,0,20" TextAlignment="Center">
+            Uses NAudio and NVorbis — MIT licensed
+        </TextBlock>
+
+        <Button Grid.Row="4" Content="Close" Width="88" Height="32"
+                HorizontalAlignment="Center" Click="Close_Click"/>
+    </Grid>
+</Window>

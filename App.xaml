@@ -4,6 +4,16 @@
              xmlns:local="clr-namespace:MegaMusic"
              StartupUri="MainWindow.xaml">
     <Application.Resources>
-         
+        <!-- Dark theme defaults; replaced at runtime by ApplyContentTheme() -->
+        <SolidColorBrush x:Key="AppBg"       Color="#1E1E1E"/>
+        <SolidColorBrush x:Key="SurfaceBg"   Color="#262626"/>
+        <SolidColorBrush x:Key="BtnBg"       Color="#3A3A3A"/>
+        <SolidColorBrush x:Key="BtnHover"    Color="#4A4A4A"/>
+        <SolidColorBrush x:Key="BtnPress"    Color="#2A2A2A"/>
+        <SolidColorBrush x:Key="BorderBr"    Color="#333333"/>
+        <SolidColorBrush x:Key="FgPrimary"   Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="FgSecondary" Color="#BBBBBB"/>
+        <SolidColorBrush x:Key="FgTertiary"  Color="#888888"/>
+        <SolidColorBrush x:Key="FgMuted"     Color="#666666"/>
     </Application.Resources>
 </Application>
