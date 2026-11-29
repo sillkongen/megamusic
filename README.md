@@ -14,7 +14,7 @@ Most players want you to build a library or manage playlists. MegaMusic is for w
 - Track info: title, artist, album, year, genre, bitrate and file type
 - Simple queue of dropped tracks (not saved between runs); the next track plays automatically when one ends
 
-Supported extensions: `.mp3 .wav .wma .m4a .aac .flac .mp4 .ogg`. Actual playback depends on the codecs installed in Windows, so some formats (e.g. flac, ogg) may not play on every machine.
+Supported extensions: `.mp3 .wav .wma .m4a .aac .flac .mp4 .ogg`. OGG/Vorbis is handled by the bundled NAudio engine; all other formats use the Windows media stack.
 
 ## Controls
 
@@ -28,23 +28,26 @@ Supported extensions: `.mp3 .wav .wma .m4a .aac .flac .mp4 .ogg`. Actual playbac
 | Remove tracks | Select one or more (`Ctrl`/`Shift`+click) and press `Delete` |
 | Clear the queue (stops playback) | "Clear queue" button or `Ctrl+Delete` |
 
-## Requirements
-
-- Windows
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) (the project targets `net10.0-windows`)
-
 ## Install
 
-Download `MegaMusic-0.1.1-win-x64.zip` and `SHA256SUMS.txt` from the Releases page, then verify and unzip:
+Download `MegaMusic-0.1.6-win-x64-setup.exe` from the [Releases page](https://github.com/sillkongen/megamusic/releases/latest) and run it. The installer:
+
+- Installs to `%LOCALAPPDATA%\Programs\MegaMusic` — no admin rights needed
+- Creates a Start Menu shortcut (optional Desktop shortcut)
+- Registers in **Apps & Features** so you can uninstall cleanly
+
+The exe is self-contained (no .NET runtime required) but unsigned, so Windows SmartScreen may show a warning on first run — click **More info → Run anyway**.
+
+### Verify the download
 
 ```powershell
-(Get-FileHash .\MegaMusic-0.1.1-win-x64.zip -Algorithm SHA256).Hash.ToLower()
-# compare with the hash in SHA256SUMS.txt
-Expand-Archive .\MegaMusic-0.1.1-win-x64.zip -DestinationPath MegaMusic
-.\MegaMusic\MegaMusic.exe
+(Get-FileHash .\MegaMusic-0.1.6-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+# compare with the matching line in SHA256SUMS.txt
 ```
 
-This build needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). The exe is unsigned, so Windows SmartScreen may warn on first run.
+### Portable (no installer)
+
+Download `MegaMusic-0.1.6-win-x64.zip`, extract, and run `MegaMusic.exe` directly — no install needed.
 
 ## Build and run
 
@@ -60,8 +63,8 @@ dotnet build
 
 ## How it works
 
-- **UI:** WPF (`MainWindow.xaml`).
-- **Playback:** `System.Windows.Media.MediaPlayer`, which uses Windows' built-in media stack, so there are no third-party packages.
+- **UI:** WPF (`MainWindow.xaml`) with OS dark/light theme inheritance via DWM and `DynamicResource` brushes.
+- **Playback:** `System.Windows.Media.MediaPlayer` for all formats except OGG; NAudio + NVorbis for `.ogg`.
 - **Tag reading:** the `Shell.Application` COM object reads file properties by column name (`TrackInfo.Read` in `MainWindow.xaml.cs`). Missing tags are left blank, and the title falls back to the file name.
 - **Queue:** an in-memory `ObservableCollection<Track>` bound to the list box.
 
@@ -69,10 +72,13 @@ dotnet build
 
 | File | Purpose |
 |---|---|
-| `MegaMusic.csproj` | Project file (WPF, .NET 10) |
+| `MegaMusic.csproj` | Project file (WPF, .NET 10, NAudio) |
 | `MainWindow.xaml` | Layout |
-| `MainWindow.xaml.cs` | Playback, queue and tag-reading logic |
-| `App.xaml`, `App.xaml.cs` | WPF application entry point |
+| `MainWindow.xaml.cs` | Playback, queue, tag-reading, and theme logic |
+| `App.xaml`, `App.xaml.cs` | WPF application entry point and theme resources |
+| `AboutWindow.xaml/.cs` | About dialog (logo, version, license) |
+| `installer/MegaMusic.iss` | Inno Setup installer script |
+| `files/MegaMusic.ico` | App icon (waveform bars, transparent) |
 
 ## Possible next steps
 
