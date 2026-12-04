@@ -57,6 +57,10 @@ public partial class MainWindow : Window
     private const int LookaheadCount = 5;
     private CancellationTokenSource? _preloadCts;
 
+    // Tag cache: populated on background threads so ShowInfo() is instant on cached tracks
+    private readonly Dictionary<Track, TrackInfo> _infoCache = new();
+    private bool _httpFallback; // true when we fell back from HTTP to original path after MediaFailed
+
     private static readonly string SettingsPath =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MegaMusic", "settings.txt");
@@ -148,6 +152,15 @@ public partial class MainWindow : Window
         };
         _player.MediaFailed += (_, e) =>
         {
+            // If we were playing from the HTTP cache, retry from the original path once
+            if (!_httpFallback && _current != null && _cache.TryGetValue(_current, out var hit) && hit.Url != null)
+            {
+                _httpFallback = true;
+                _player.Open(new Uri(_current.Path));
+                _player.Play();
+                return;
+            }
+            _httpFallback = false;
             SetPlaying(false);
             TitleText.Text = "Can't play this file";
             ArtistText.Text = e.ErrorException?.Message ?? "";
@@ -197,6 +210,7 @@ public partial class MainWindow : Window
     {
         _bufferCts?.Cancel();
         _bufferCts = null;
+        _httpFallback = false;
 
         bool wasOgg = _isOgg;
         _isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
@@ -280,10 +294,14 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Read tags on the background thread so ShowInfo() is instant when we reach the UI
+        var tagInfo = TrackInfo.Read(track.Path);
+
         Dispatcher.BeginInvoke(() =>
         {
             if (ct.IsCancellationRequested) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
 
+            _infoCache[track] = tagInfo;
             AddToCache(track, isOgg ? ms : null, url, guid, size);
 
             ShowInfo(track);
@@ -438,10 +456,13 @@ public partial class MainWindow : Window
 
         if (ct.IsCancellationRequested) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
 
+        var tagInfo = TrackInfo.Read(track.Path);
+
         Dispatcher.BeginInvoke(() =>
         {
             if (ct.IsCancellationRequested || _cache.ContainsKey(track))
             { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+            _infoCache[track] = tagInfo;
             AddToCache(track, isOgg ? ms : null, url, guid, size);
         });
     }
@@ -473,7 +494,26 @@ public partial class MainWindow : Window
 
     private void ShowInfo(Track track)
     {
-        var info = TrackInfo.Read(track.Path);
+        if (_infoCache.TryGetValue(track, out var cached)) { ApplyInfo(track, cached); return; }
+
+        // Show filename immediately so the UI responds at once; tags fill in from background
+        var name = System.IO.Path.GetFileNameWithoutExtension(track.Path);
+        TitleText.Text = name; ArtistText.Text = AlbumText.Text = DetailText.Text = "";
+        Title = $"MegaMusic - {name}";
+
+        _ = Task.Run(() =>
+        {
+            var info = TrackInfo.Read(track.Path);
+            Dispatcher.BeginInvoke(() =>
+            {
+                _infoCache[track] = info;
+                if (_current == track) ApplyInfo(track, info);
+            });
+        });
+    }
+
+    private void ApplyInfo(Track track, TrackInfo info)
+    {
         var title = string.IsNullOrWhiteSpace(info.Title)
             ? System.IO.Path.GetFileNameWithoutExtension(track.Path) : info.Title;
         TitleText.Text = title;
