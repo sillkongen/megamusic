@@ -1,5 +1,5 @@
 #define AppName    "MegaMusic"
-#define AppVersion "0.1.7"
+#define AppVersion "0.1.8"
 #define AppPublisher "Oskar Agustsson"
 #define AppURL     "https://github.com/sillkongen/megamusic"
 #define ExeSrc     "..\bin\Release\net10.0-windows\win-x64\publish\MegaMusic.exe"

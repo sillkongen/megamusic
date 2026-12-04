@@ -47,6 +47,16 @@ public partial class MainWindow : Window
     private string? _tempFile;
     private CancellationTokenSource? _bufferCts;
 
+    // In-process RAM cache: pre-loads upcoming tracks so network is never touched during playback.
+    // OGG → MemoryStream for NAudio; everything else → byte[] served via LocalHttpServer.
+    private readonly LocalHttpServer _server = new();
+    private readonly Dictionary<Track, (MemoryStream? OggMs, string? Url, string Guid, long Size)> _cache = new();
+    private readonly List<Track> _cacheOrder = new(); // LRU: oldest first
+    private long _cacheTotalBytes;
+    private const long CacheLimit = 1_500_000_000L; // 1.5 GB
+    private const int LookaheadCount = 5;
+    private CancellationTokenSource? _preloadCts;
+
     private static readonly string SettingsPath =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MegaMusic", "settings.txt");
@@ -154,7 +164,7 @@ public partial class MainWindow : Window
         };
         _timer.Start();
 
-        Closing += (_, _) => StopOgg();
+        Closing += (_, _) => { StopOgg(); ClearCacheAll(); _server.Dispose(); };
     }
 
     private void StopOgg()
@@ -185,7 +195,6 @@ public partial class MainWindow : Window
 
     private void Play(Track track)
     {
-        // Cancel any in-progress buffer operation
         _bufferCts?.Cancel();
         _bufferCts = null;
 
@@ -203,6 +212,28 @@ public partial class MainWindow : Window
         PlayButton.IsEnabled = false;
 
         int bufSecs = BufferSeconds[_bufferStep];
+
+        // Cache hit → instant start, no buffering delay
+        if (bufSecs > 0 && _cache.TryGetValue(track, out var hit))
+        {
+            _cacheOrder.Remove(track); _cacheOrder.Add(track); // LRU touch
+            ShowInfo(track);
+            PlayButton.IsEnabled = true;
+            if (_isOgg)
+            {
+                // Create a read-only view; VorbisWaveReader will close this view, not the cache's MemoryStream
+                var view = new MemoryStream(hit.OggMs!.GetBuffer(), 0, (int)hit.OggMs.Length, false);
+                _oggStream = view;
+                StartPlayback(track, track.Path, view);
+            }
+            else
+            {
+                StartPlayback(track, hit.Url!, null);
+            }
+            KickPreload();
+            return;
+        }
+
         if (bufSecs > 0)
         {
             TitleText.Text = "Buffering…";
@@ -221,41 +252,55 @@ public partial class MainWindow : Window
     private async Task BufferAndPlayAsync(Track track, CancellationTokenSource cts)
     {
         var ct = cts.Token;
+        bool isOgg = _isOgg;
+        string guid = Guid.NewGuid().ToString("N");
         MemoryStream? ms = null;
-        string? tmpPath = null;
+        string? url = null;
+        long size = 0;
+
         try
         {
-            if (_isOgg)
+            ms = new MemoryStream();
+            using var fs = File.OpenRead(track.Path);
+            await fs.CopyToAsync(ms, ct);
+            size = ms.Length;
+            ms.Position = 0;
+
+            if (!isOgg)
             {
-                ms = new MemoryStream();
-                using var fs = File.OpenRead(track.Path);
-                await fs.CopyToAsync(ms, ct);
-                ms.Position = 0;
-            }
-            else
-            {
-                var ext = System.IO.Path.GetExtension(track.Path);
-                tmpPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"megamusic_{Guid.NewGuid():N}{ext}");
-                using var src = File.OpenRead(track.Path);
-                using var dst = File.Create(tmpPath);
-                await src.CopyToAsync(dst, ct);
+                url = _server.Add(guid, ms.GetBuffer(), (int)ms.Length, System.IO.Path.GetExtension(track.Path));
+                ms.Dispose(); ms = null; // server holds the byte array; MemoryStream wrapper no longer needed
             }
         }
-        catch (OperationCanceledException) { ms?.Dispose(); CleanFile(tmpPath); return; }
+        catch (OperationCanceledException) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
         catch (Exception ex)
         {
-            ms?.Dispose(); CleanFile(tmpPath);
+            ms?.Dispose(); if (url != null) _server.Remove(guid);
             Dispatcher.BeginInvoke(() => { TitleText.Text = "Can't buffer file"; ArtistText.Text = ex.Message; });
             return;
         }
 
         Dispatcher.BeginInvoke(() =>
         {
-            if (ct.IsCancellationRequested) { ms?.Dispose(); CleanFile(tmpPath); return; }
+            if (ct.IsCancellationRequested) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+
+            AddToCache(track, isOgg ? ms : null, url, guid, size);
+
             ShowInfo(track);
             PlayButton.IsEnabled = true;
-            _tempFile = tmpPath;
-            StartPlayback(track, tmpPath ?? track.Path, ms);
+
+            if (isOgg)
+            {
+                var view = new MemoryStream(ms!.GetBuffer(), 0, (int)ms.Length, false);
+                _oggStream = view;
+                StartPlayback(track, track.Path, view);
+            }
+            else
+            {
+                StartPlayback(track, url!, null);
+            }
+
+            KickPreload();
         });
     }
 
@@ -296,6 +341,109 @@ public partial class MainWindow : Window
     private static void CleanFile(string? path)
     {
         if (path != null) try { File.Delete(path); } catch { }
+    }
+
+    // ── Cache management ─────────────────────────────────────────────────────
+
+    private void AddToCache(Track track, MemoryStream? oggMs, string? url, string guid, long size)
+    {
+        if (_cache.ContainsKey(track)) return;
+
+        // Evict oldest non-current tracks until there is room
+        while (_cacheTotalBytes + size > CacheLimit && _cacheOrder.Count > 0)
+        {
+            var oldest = _cacheOrder[0];
+            if (oldest == _current) { _cacheOrder.RemoveAt(0); _cacheOrder.Add(oldest); break; }
+            EvictTrack(oldest);
+        }
+
+        _cache[track] = (oggMs, url, guid, size);
+        _cacheOrder.Remove(track);
+        _cacheOrder.Add(track);
+        _cacheTotalBytes += size;
+    }
+
+    private void EvictTrack(Track track)
+    {
+        if (!_cache.TryGetValue(track, out var e)) return;
+        e.OggMs?.Dispose();
+        if (e.Url != null) _server.Remove(e.Guid);
+        _cache.Remove(track);
+        _cacheOrder.Remove(track);
+        _cacheTotalBytes = Math.Max(0, _cacheTotalBytes - e.Size);
+    }
+
+    private void ClearCacheAll()
+    {
+        _preloadCts?.Cancel(); _preloadCts = null;
+        foreach (var (_, e) in _cache)
+        {
+            e.OggMs?.Dispose();
+            if (e.Url != null) _server.Remove(e.Guid);
+        }
+        _cache.Clear(); _cacheOrder.Clear(); _cacheTotalBytes = 0;
+    }
+
+    // Start pre-loading the next LookaheadCount tracks that aren't already cached
+    private void KickPreload()
+    {
+        if (BufferSeconds[_bufferStep] == 0 || _current == null) return;
+        int idx = _tracks.IndexOf(_current);
+        if (idx < 0) return;
+
+        var toLoad = new List<Track>();
+        for (int i = 1; i <= LookaheadCount && idx + i < _tracks.Count; i++)
+        {
+            var t = _tracks[idx + i];
+            if (!_cache.ContainsKey(t)) toLoad.Add(t);
+        }
+        if (toLoad.Count == 0) return;
+
+        _preloadCts?.Cancel();
+        var cts = _preloadCts = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            foreach (var t in toLoad)
+            {
+                if (cts.IsCancellationRequested) break;
+                await PreloadTrackAsync(t, cts.Token);
+            }
+        }, cts.Token);
+    }
+
+    private async Task PreloadTrackAsync(Track track, CancellationToken ct)
+    {
+        bool isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
+        string guid = Guid.NewGuid().ToString("N");
+        MemoryStream? ms = null;
+        string? url = null;
+        long size = 0;
+
+        try
+        {
+            ms = new MemoryStream();
+            using var fs = File.OpenRead(track.Path);
+            await fs.CopyToAsync(ms, ct);
+            size = ms.Length;
+            ms.Position = 0;
+
+            if (!isOgg)
+            {
+                url = _server.Add(guid, ms.GetBuffer(), (int)ms.Length, System.IO.Path.GetExtension(track.Path));
+                ms.Dispose(); ms = null;
+            }
+        }
+        catch (OperationCanceledException) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+        catch { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+
+        if (ct.IsCancellationRequested) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (ct.IsCancellationRequested || _cache.ContainsKey(track))
+            { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
+            AddToCache(track, isOgg ? ms : null, url, guid, size);
+        });
     }
 
     private void OggPlaybackStopped(object? sender, StoppedEventArgs args)
@@ -427,7 +575,9 @@ public partial class MainWindow : Window
 
     private void ClearQueue()
     {
+        _preloadCts?.Cancel(); _preloadCts = null;
         if (_current != null) RemoveTrack(_current);
+        foreach (var t in _tracks.ToList()) EvictTrack(t);
         _tracks.Clear();
     }
 
@@ -447,6 +597,7 @@ public partial class MainWindow : Window
             ArtistText.Text = AlbumText.Text = DetailText.Text = "";
             PosText.Text = DurText.Text = "0:00";
         }
+        EvictTrack(t);
         _tracks.Remove(t);
     }
 
