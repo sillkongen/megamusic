@@ -98,8 +98,10 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <Button x:Name="ClearButton" Content="Clear queue (Ctrl+Del)" HorizontalAlignment="Right"
-                    Padding="8,2" Margin="0,0,0,4" Click="Clear_Click"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,4">
+                <Button x:Name="BufferButton" Content="Buffer: 5s" Padding="8,2" Margin="0,0,6,0" Click="Buffer_Click"/>
+                <Button x:Name="ClearButton" Content="Clear queue (Ctrl+Del)" Padding="8,2" Click="Clear_Click"/>
+            </StackPanel>
             <ListBox x:Name="TrackList" Grid.Row="1" Margin="-17,0,-17,-17"
                      Background="{DynamicResource SurfaceBg}" BorderBrush="{DynamicResource BorderBr}"
                      Foreground="{DynamicResource FgPrimary}"

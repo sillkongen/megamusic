@@ -41,6 +41,16 @@ public partial class MainWindow : Window
     private bool _dragging;
     private bool _updating;
 
+    private static readonly int[] BufferSeconds = { 5, 10, 15, 0 };
+    private int _bufferStep = 0;
+    private Stream? _oggStream;
+    private string? _tempFile;
+    private CancellationTokenSource? _bufferCts;
+
+    private static readonly string SettingsPath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MegaMusic", "settings.txt");
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
@@ -111,6 +121,7 @@ public partial class MainWindow : Window
         ApplyContentTheme(IsDarkMode()); // before InitializeComponent to avoid flash
         InitializeComponent();
         TrackList.ItemsSource = _tracks;
+        LoadSettings();
 
         _player.MediaOpened += (_, _) =>
         {
@@ -153,7 +164,10 @@ public partial class MainWindow : Window
         _oggOut = null;
         _oggReader?.Dispose();
         _oggReader = null;
+        _oggStream?.Dispose();
+        _oggStream = null;
         _oggVol = null;
+        CleanTempFile();
     }
 
     private void Window_Drop(object sender, DragEventArgs e)
@@ -171,49 +185,117 @@ public partial class MainWindow : Window
 
     private void Play(Track track)
     {
+        // Cancel any in-progress buffer operation
+        _bufferCts?.Cancel();
+        _bufferCts = null;
+
         bool wasOgg = _isOgg;
         _isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
 
         SetPlaying(false);
         if (wasOgg) StopOgg(); else _player.Stop();
+        CleanTempFile();
 
         _current = track;
         TrackList.SelectedItem = track;
         SeekSlider.IsEnabled = false;
         SeekSlider.Value = 0;
-        PlayButton.IsEnabled = true;
-        ShowInfo(track);
+        PlayButton.IsEnabled = false;
 
+        int bufSecs = BufferSeconds[_bufferStep];
+        if (bufSecs > 0)
+        {
+            TitleText.Text = "Buffering…";
+            ArtistText.Text = AlbumText.Text = DetailText.Text = "";
+            var cts = _bufferCts = new CancellationTokenSource();
+            _ = Task.Run(() => BufferAndPlayAsync(track, cts));
+        }
+        else
+        {
+            ShowInfo(track);
+            PlayButton.IsEnabled = true;
+            StartPlayback(track, track.Path, null);
+        }
+    }
+
+    private async Task BufferAndPlayAsync(Track track, CancellationTokenSource cts)
+    {
+        var ct = cts.Token;
+        MemoryStream? ms = null;
+        string? tmpPath = null;
+        try
+        {
+            if (_isOgg)
+            {
+                ms = new MemoryStream();
+                using var fs = File.OpenRead(track.Path);
+                await fs.CopyToAsync(ms, ct);
+                ms.Position = 0;
+            }
+            else
+            {
+                var ext = System.IO.Path.GetExtension(track.Path);
+                tmpPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"megamusic_{Guid.NewGuid():N}{ext}");
+                using var src = File.OpenRead(track.Path);
+                using var dst = File.Create(tmpPath);
+                await src.CopyToAsync(dst, ct);
+            }
+        }
+        catch (OperationCanceledException) { ms?.Dispose(); CleanFile(tmpPath); return; }
+        catch (Exception ex)
+        {
+            ms?.Dispose(); CleanFile(tmpPath);
+            Dispatcher.BeginInvoke(() => { TitleText.Text = "Can't buffer file"; ArtistText.Text = ex.Message; });
+            return;
+        }
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (ct.IsCancellationRequested) { ms?.Dispose(); CleanFile(tmpPath); return; }
+            ShowInfo(track);
+            PlayButton.IsEnabled = true;
+            _tempFile = tmpPath;
+            StartPlayback(track, tmpPath ?? track.Path, ms);
+        });
+    }
+
+    private void StartPlayback(Track track, string path, MemoryStream? oggMs)
+    {
         if (_isOgg)
         {
             try
             {
-                _oggReader = new VorbisWaveReader(track.Path);
+                if (oggMs != null) { _oggStream = oggMs; _oggReader = new VorbisWaveReader(oggMs); }
+                else _oggReader = new VorbisWaveReader(path);
+
                 _oggVol = new VolumeSampleProvider(_oggReader.ToSampleProvider()) { Volume = (float)_player.Volume };
                 _oggOut = new WaveOut();
                 _oggOut.PlaybackStopped += OggPlaybackStopped;
                 _oggOut.Init(_oggVol);
-
                 SeekSlider.Maximum = Math.Max(_oggReader.TotalTime.TotalSeconds, 1);
                 SeekSlider.IsEnabled = true;
                 DurText.Text = Format(_oggReader.TotalTime);
-
                 _oggOut.Play();
                 SetPlaying(true);
             }
-            catch (Exception ex)
-            {
-                SetPlaying(false);
-                TitleText.Text = "Can't play this file";
-                ArtistText.Text = ex.Message;
-            }
+            catch (Exception ex) { SetPlaying(false); TitleText.Text = "Can't play this file"; ArtistText.Text = ex.Message; }
         }
         else
         {
-            _player.Open(new Uri(track.Path));
+            _player.Open(new Uri(path));
             _player.Play();
             SetPlaying(true);
         }
+    }
+
+    private void CleanTempFile()
+    {
+        if (_tempFile != null) { CleanFile(_tempFile); _tempFile = null; }
+    }
+
+    private static void CleanFile(string? path)
+    {
+        if (path != null) try { File.Delete(path); } catch { }
     }
 
     private void OggPlaybackStopped(object? sender, StoppedEventArgs args)
@@ -309,6 +391,36 @@ public partial class MainWindow : Window
             foreach (var t in TrackList.SelectedItems.Cast<Track>().ToList()) RemoveTrack(t);
             e.Handled = true;
         }
+    }
+
+    private void Buffer_Click(object sender, RoutedEventArgs e)
+    {
+        _bufferStep = (_bufferStep + 1) % BufferSeconds.Length;
+        int secs = BufferSeconds[_bufferStep];
+        BufferButton.Content = secs == 0 ? "Buffer: Off" : $"Buffer: {secs}s";
+        SaveSettings();
+    }
+
+    private void LoadSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath) && int.TryParse(File.ReadAllText(SettingsPath).Trim(), out int step))
+                _bufferStep = Math.Clamp(step, 0, BufferSeconds.Length - 1);
+        }
+        catch { }
+        int s = BufferSeconds[_bufferStep];
+        BufferButton.Content = s == 0 ? "Buffer: Off" : $"Buffer: {s}s";
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(SettingsPath, _bufferStep.ToString());
+        }
+        catch { }
     }
 
     private void Clear_Click(object sender, RoutedEventArgs e) => ClearQueue();
