@@ -7,6 +7,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using NAudio.Flac;
 using NAudio.Vorbis;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
@@ -28,9 +29,9 @@ public partial class MainWindow : Window
     // Primary player for all formats except OGG
     private readonly MediaPlayer _player = new() { Volume = 0.8 };
 
-    // NAudio stack, used only when playing OGG
+    // NAudio stack, used for OGG and FLAC (formats WMF doesn't decode on LTSC/IoT Windows)
     private WaveOut? _oggOut;
-    private VorbisWaveReader? _oggReader;
+    private WaveStream? _oggReader;
     private VolumeSampleProvider? _oggVol;
     private bool _isOgg;
 
@@ -213,7 +214,8 @@ public partial class MainWindow : Window
         _httpFallback = false;
 
         bool wasOgg = _isOgg;
-        _isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
+        var trackExt = System.IO.Path.GetExtension(track.Path).ToLowerInvariant();
+        _isOgg = trackExt == ".ogg" || trackExt == ".flac";
 
         SetPlaying(false);
         if (wasOgg) StopOgg(); else _player.Stop();
@@ -328,8 +330,17 @@ public partial class MainWindow : Window
         {
             try
             {
-                if (oggMs != null) { _oggStream = oggMs; _oggReader = new VorbisWaveReader(oggMs); }
-                else _oggReader = new VorbisWaveReader(path);
+                bool isFlac = System.IO.Path.GetExtension(track.Path).Equals(".flac", StringComparison.OrdinalIgnoreCase);
+                if (isFlac)
+                {
+                    if (oggMs != null) { _oggStream = oggMs; _oggReader = new FlacReader(oggMs); }
+                    else _oggReader = new FlacReader(path);
+                }
+                else
+                {
+                    if (oggMs != null) { _oggStream = oggMs; _oggReader = new VorbisWaveReader(oggMs); }
+                    else _oggReader = new VorbisWaveReader(path);
+                }
 
                 _oggVol = new VolumeSampleProvider(_oggReader.ToSampleProvider()) { Volume = (float)_player.Volume };
                 _oggOut = new WaveOut();
@@ -431,7 +442,8 @@ public partial class MainWindow : Window
 
     private async Task PreloadTrackAsync(Track track, CancellationToken ct)
     {
-        bool isOgg = System.IO.Path.GetExtension(track.Path).Equals(".ogg", StringComparison.OrdinalIgnoreCase);
+        var preloadExt = System.IO.Path.GetExtension(track.Path).ToLowerInvariant();
+        bool isOgg = preloadExt == ".ogg" || preloadExt == ".flac";
         string guid = Guid.NewGuid().ToString("N");
         MemoryStream? ms = null;
         string? url = null;
