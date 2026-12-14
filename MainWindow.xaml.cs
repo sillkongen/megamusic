@@ -42,11 +42,13 @@ public partial class MainWindow : Window
     private bool _dragging;
     private bool _updating;
 
-    private static readonly int[] BufferSeconds = { 5, 10, 15, 0 };
-    private int _bufferStep = 0;
+    private bool _bufferEnabled = false; // off by default: low RAM, plays from disk
     private Stream? _oggStream;
-    private string? _tempFile;
     private CancellationTokenSource? _bufferCts;
+
+    private static readonly string SettingsPath =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MegaMusic", "settings.txt");
 
     // In-process RAM cache: pre-loads upcoming tracks so network is never touched during playback.
     // OGG → MemoryStream for NAudio; everything else → byte[] served via LocalHttpServer.
@@ -62,9 +64,6 @@ public partial class MainWindow : Window
     private readonly Dictionary<Track, TrackInfo> _infoCache = new();
     private bool _httpFallback; // true when we fell back from HTTP to original path after MediaFailed
 
-    private static readonly string SettingsPath =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "MegaMusic", "settings.txt");
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -179,6 +178,7 @@ public partial class MainWindow : Window
         _timer.Start();
 
         Closing += (_, _) => { StopOgg(); ClearCacheAll(); _server.Dispose(); };
+
     }
 
     private void StopOgg()
@@ -191,7 +191,6 @@ public partial class MainWindow : Window
         _oggStream?.Dispose();
         _oggStream = null;
         _oggVol = null;
-        CleanTempFile();
     }
 
     private void Window_Drop(object sender, DragEventArgs e)
@@ -219,7 +218,6 @@ public partial class MainWindow : Window
 
         SetPlaying(false);
         if (wasOgg) StopOgg(); else _player.Stop();
-        CleanTempFile();
 
         _current = track;
         TrackList.SelectedItem = track;
@@ -227,10 +225,8 @@ public partial class MainWindow : Window
         SeekSlider.Value = 0;
         PlayButton.IsEnabled = false;
 
-        int bufSecs = BufferSeconds[_bufferStep];
-
-        // Cache hit → instant start, no buffering delay
-        if (bufSecs > 0 && _cache.TryGetValue(track, out var hit))
+        // Cache hit → instant start
+        if (_cache.TryGetValue(track, out var hit))
         {
             _cacheOrder.Remove(track); _cacheOrder.Add(track); // LRU touch
             ShowInfo(track);
@@ -250,7 +246,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (bufSecs > 0)
+        if (_bufferEnabled)
         {
             TitleText.Text = "Buffering…";
             ArtistText.Text = AlbumText.Text = DetailText.Text = "";
@@ -276,16 +272,15 @@ public partial class MainWindow : Window
 
         try
         {
-            ms = new MemoryStream();
-            using var fs = File.OpenRead(track.Path);
-            await fs.CopyToAsync(ms, ct);
-            size = ms.Length;
-            ms.Position = 0;
-
+            var fileBytes = await File.ReadAllBytesAsync(track.Path, ct);
+            size = fileBytes.Length;
             if (!isOgg)
             {
-                url = _server.Add(guid, ms.GetBuffer(), (int)ms.Length, System.IO.Path.GetExtension(track.Path));
-                ms.Dispose(); ms = null; // server holds the byte array; MemoryStream wrapper no longer needed
+                url = _server.Add(guid, fileBytes, fileBytes.Length, System.IO.Path.GetExtension(track.Path));
+            }
+            else
+            {
+                ms = new MemoryStream(fileBytes);
             }
         }
         catch (OperationCanceledException) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
@@ -362,16 +357,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void CleanTempFile()
-    {
-        if (_tempFile != null) { CleanFile(_tempFile); _tempFile = null; }
-    }
-
-    private static void CleanFile(string? path)
-    {
-        if (path != null) try { File.Delete(path); } catch { }
-    }
-
     // ── Cache management ─────────────────────────────────────────────────────
 
     private void AddToCache(Track track, MemoryStream? oggMs, string? url, string guid, long size)
@@ -416,7 +401,7 @@ public partial class MainWindow : Window
     // Start pre-loading the next LookaheadCount tracks that aren't already cached
     private void KickPreload()
     {
-        if (BufferSeconds[_bufferStep] == 0 || _current == null) return;
+        if (!_bufferEnabled || _current == null) return;
         int idx = _tracks.IndexOf(_current);
         if (idx < 0) return;
 
@@ -451,17 +436,12 @@ public partial class MainWindow : Window
 
         try
         {
-            ms = new MemoryStream();
-            using var fs = File.OpenRead(track.Path);
-            await fs.CopyToAsync(ms, ct);
-            size = ms.Length;
-            ms.Position = 0;
-
+            var fileBytes = await File.ReadAllBytesAsync(track.Path, ct);
+            size = fileBytes.Length;
             if (!isOgg)
-            {
-                url = _server.Add(guid, ms.GetBuffer(), (int)ms.Length, System.IO.Path.GetExtension(track.Path));
-                ms.Dispose(); ms = null;
-            }
+                url = _server.Add(guid, fileBytes, fileBytes.Length, System.IO.Path.GetExtension(track.Path));
+            else
+                ms = new MemoryStream(fileBytes);
         }
         catch (OperationCanceledException) { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
         catch { ms?.Dispose(); if (url != null) _server.Remove(guid); return; }
@@ -593,11 +573,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Buffer_Click(object sender, RoutedEventArgs e)
+    private void BufferToggle_Click(object sender, RoutedEventArgs e)
     {
-        _bufferStep = (_bufferStep + 1) % BufferSeconds.Length;
-        int secs = BufferSeconds[_bufferStep];
-        BufferButton.Content = secs == 0 ? "Buffer: Off" : $"Buffer: {secs}s";
+        _bufferEnabled = BufferToggle.IsChecked == true;
+        if (!_bufferEnabled) ClearCacheAll();
         SaveSettings();
     }
 
@@ -605,12 +584,11 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (File.Exists(SettingsPath) && int.TryParse(File.ReadAllText(SettingsPath).Trim(), out int step))
-                _bufferStep = Math.Clamp(step, 0, BufferSeconds.Length - 1);
+            if (File.Exists(SettingsPath) && bool.TryParse(File.ReadAllText(SettingsPath).Trim(), out bool enabled))
+                _bufferEnabled = enabled;
         }
         catch { }
-        int s = BufferSeconds[_bufferStep];
-        BufferButton.Content = s == 0 ? "Buffer: Off" : $"Buffer: {s}s";
+        BufferToggle.IsChecked = _bufferEnabled;
     }
 
     private void SaveSettings()
@@ -618,7 +596,7 @@ public partial class MainWindow : Window
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
-            File.WriteAllText(SettingsPath, _bufferStep.ToString());
+            File.WriteAllText(SettingsPath, _bufferEnabled.ToString());
         }
         catch { }
     }

@@ -37,6 +37,30 @@
             <Setter Property="Padding" Value="6,3"/>
             <Setter Property="Foreground" Value="{DynamicResource FgPrimary}"/>
         </Style>
+        <Style x:Key="ToggleSwitch" TargetType="ToggleButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid VerticalAlignment="Center">
+                            <Border x:Name="Track" Width="36" Height="20" CornerRadius="10"
+                                    Background="{DynamicResource BtnBg}"/>
+                            <Border x:Name="Thumb" Width="14" Height="14" CornerRadius="7"
+                                    Background="{DynamicResource FgTertiary}"
+                                    HorizontalAlignment="Left" Margin="3,0,0,0"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#1DB954"/>
+                                <Setter TargetName="Thumb" Property="Background" Value="White"/>
+                                <Setter TargetName="Thumb" Property="Margin" Value="19,0,0,0"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Background" Value="#1DB954"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -98,8 +122,11 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,4">
-                <Button x:Name="BufferButton" Content="Buffer: 5s" Padding="8,2" Margin="0,0,6,0" Click="Buffer_Click"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,4" VerticalAlignment="Center">
+                <TextBlock Text="Buffer" Foreground="{DynamicResource FgSecondary}" FontSize="12"
+                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                <ToggleButton x:Name="BufferToggle" Style="{StaticResource ToggleSwitch}"
+                              IsChecked="False" Click="BufferToggle_Click" Margin="0,0,10,0"/>
                 <Button x:Name="ClearButton" Content="Clear queue (Ctrl+Del)" Padding="8,2" Click="Clear_Click"/>
             </StackPanel>
             <ListBox x:Name="TrackList" Grid.Row="1" Margin="-17,0,-17,-17"
