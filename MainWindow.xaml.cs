@@ -183,9 +183,13 @@ public partial class MainWindow : Window
 
     private void StopOgg()
     {
-        _oggOut?.Stop();
-        _oggOut?.Dispose();
-        _oggOut = null;
+        if (_oggOut != null)
+        {
+            _oggOut.PlaybackStopped -= OggPlaybackStopped;
+            _oggOut.Stop();
+            _oggOut.Dispose();
+            _oggOut = null;
+        }
         _oggReader?.Dispose();
         _oggReader = null;
         _oggStream?.Dispose();
