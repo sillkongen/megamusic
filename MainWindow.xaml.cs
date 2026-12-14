@@ -568,7 +568,8 @@ public partial class MainWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Space) { TogglePlay(); e.Handled = true; }
+        if (e.Key == Key.Enter && TrackList.SelectedItem is Track t2) { Play(t2); e.Handled = true; }
+        else if (e.Key == Key.Space) { TogglePlay(); e.Handled = true; }
         else if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.Control) { ClearQueue(); e.Handled = true; }
         else if (e.Key == Key.Delete && TrackList.SelectedItems.Count > 0)
         {
